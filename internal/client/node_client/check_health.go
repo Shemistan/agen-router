@@ -35,8 +35,8 @@ func (c *Client) CheckHealth(ctx context.Context) error {
 		return fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	if hr.Status != "success" {
-		return fmt.Errorf("node returned non-success status: %s", hr.Status)
+	if hr.Status != "ok" {
+		return fmt.Errorf("node returned non-ok status: %s", hr.Status)
 	}
 
 	return nil

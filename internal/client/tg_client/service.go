@@ -38,13 +38,11 @@ func New(
 
 // HandleUpdate processes a single normalized Telegram update.
 func (s *Service) HandleUpdate(ctx context.Context, update models.BotUpdate) {
-	// Register user on first contact.
-	if _, err := s.userManager.CreateUser(ctx, update.UserID); err != nil {
-		logger.Error(ctx, "CreateUser error:", err)
-	}
-
 	switch {
 	case update.Text == "/start":
+		if _, err := s.userManager.CreateUser(ctx, update.UserID); err != nil {
+			logger.Error(ctx, "CreateUser error:", err)
+		}
 		s.showMainMenu(ctx, update)
 
 	case update.Text == btnCheckMain:

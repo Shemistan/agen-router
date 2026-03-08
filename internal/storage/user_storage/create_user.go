@@ -2,6 +2,8 @@ package user_storage
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/Masterminds/squirrel"
@@ -17,7 +19,7 @@ func (s *storage) CreateUser(ctx context.Context, req models.CreateUserRequest) 
 	query := psql.Insert(constant.UsersTable).
 		Columns("telegram_id").
 		Values(req.TelegramID).
-		Suffix("RETURNING id, telegram_id, created_at")
+		Suffix("ON CONFLICT (telegram_id) DO NOTHING RETURNING id, telegram_id, created_at")
 
 	sqlStr, args, err := query.ToSql()
 	if err != nil {
@@ -30,6 +32,10 @@ func (s *storage) CreateUser(ctx context.Context, req models.CreateUserRequest) 
 		&user.TelegramID,
 		&user.CreatedAt,
 	)
+	if errors.Is(err, sql.ErrNoRows) {
+		// User already exists — idempotent, not an error.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("CreateUser exec: %w", err)
 	}
