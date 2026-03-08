@@ -1,0 +1,71 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: agen_router_db
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "${DB_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrator:
+    build:
+      context: .
+      dockerfile: Dockerfile.migrator
+      args:
+        GOPROXY: https://proxy.golang.org,direct
+    container_name: agen_router_migrator
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      DB_SSLMODE: ${DB_SSLMODE}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./migration:/app/migration:ro
+    restart: "no"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+      args:
+        GOPROXY: https://proxy.golang.org,direct
+    container_name: agen_router
+    environment:
+      SERVICE_PORT: ${SERVICE_PORT}
+      SERVICE_ENV: ${SERVICE_ENV}
+      LOG_LEVEL: ${LOG_LEVEL}
+      BOT_TOKEN: ${BOT_TOKEN}
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      DB_SSLMODE: ${DB_SSLMODE}
+      NODE_URL: ${NODE_URL}
+      NODE_CLIENT_CERT_FILE: ${NODE_CLIENT_CERT_FILE}
+      NODE_CLIENT_KEY_FILE: ${NODE_CLIENT_KEY_FILE}
+      NODE_CA_FILE: ${NODE_CA_FILE}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${SERVICE_PORT}:${SERVICE_PORT}"
+    volumes:
+      - ./certs:/app/certs:ro
+
+volumes:
+  postgres_data:

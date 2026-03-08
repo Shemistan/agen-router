@@ -1,0 +1,49 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - errcheck
+    - gochecknoinits
+    - gosec
+    - govet
+    - ineffassign
+    - makezero
+    - staticcheck
+    - unused
+    - whitespace
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - linters:
+          - govet
+        path: .*/(go/pkg/mod|toolchain@).*
+    paths:
+      - .*\.pb\.go$
+      - vendor
+      - third_party
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  enable:
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/Shemistan/agen-router)
+  exclusions:
+    generated: lax
+    paths:
+      - .*\.pb\.go$
+      - vendor
+      - third_party
+      - third_party$
+      - builtin$
+      - examples$
