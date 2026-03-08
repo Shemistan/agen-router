@@ -1,5 +1,17 @@
+# Этот файл — пайплайн автоматической доставки кода на сервер (CD — Continuous Delivery).
+# Он запускается GitHub Actions: облачным сервисом, который следит за репозиторием
+# и автоматически выполняет команды при определённых событиях.
+#
+# Что происходит в итоге:
+#   1. Разработчик делает push в ветку main или staging
+#   2. GitHub автоматически запускает этот файл на своей виртуальной машине (runner)
+#   3. Runner подключается к боевому/staging-серверу по SSH
+#   4. Копирует на сервер свежий код и пересобирает Docker-контейнеры
+
 name: CD
 
+# Триггер: запускать пайплайн только при push в эти ветки.
+# main → продакшн, staging → тестовое окружение.
 on:
   push:
     branches:
@@ -8,48 +20,81 @@ on:
 
 jobs:
   deploy:
+    # GitHub выделяет виртуальную машину с Ubuntu, на которой будут выполняться все шаги ниже.
     runs-on: ubuntu-latest
+
+    # Название джобы подставляется динамически: показывает, куда идёт деплой.
     name: Deploy to ${{ github.ref == 'refs/heads/main' && 'PROD' || 'STAGING' }}
 
+    # Переменные окружения для всей джобы.
+    # Secrets — это зашифрованные переменные, которые хранятся в настройках репозитория
+    # (GitHub → Settings → Secrets). Они никогда не попадают в логи в открытом виде.
+    #
+    # Конструкция вида:
+    #   github.ref == 'refs/heads/main' && secrets.PROD_XXX || secrets.STAGING_XXX
+    # — это тернарный оператор: если деплой идёт в main, берём PROD-секрет, иначе STAGING-секрет.
     env:
-      SSH_USER: ${{ secrets.SSH_USER }}
+      # Учётные данные базы данных (разные для прода и стейджинга)
+      DB_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.PROD_DB_PASSWORD || secrets.STAGING_DB_PASSWORD }}
+      DB_USER: ${{ github.ref == 'refs/heads/main' && secrets.PROD_DB_USER || secrets.STAGING_DB_USER }}
+      # Эти параметры БД одинаковы для обоих окружений
       DB_HOST: ${{ secrets.DB_HOST }}
       DB_PORT: ${{ secrets.DB_PORT }}
       DB_NAME: ${{ secrets.DB_NAME }}
       DB_SSLMODE: ${{ secrets.DB_SSLMODE }}
+
       LOG_LEVEL: ${{ secrets.LOG_LEVEL }}
 
+      # Параметры SSH-подключения к удалённому серверу.
+      # SSH_HOST — IP или домен сервера, SSH_PRIVATE_KEY — приватный ключ для входа без пароля.
+      SSH_USER: ${{ secrets.SSH_USER }}
       SSH_HOST: ${{ github.ref == 'refs/heads/main' && secrets.PROD_SSH_HOST || secrets.STAGING_SSH_HOST }}
       SSH_PRIVATE_KEY: ${{ github.ref == 'refs/heads/main' && secrets.PROD_SSH_PRIVATE_KEY || secrets.STAGING_SSH_PRIVATE_KEY }}
 
+      # Токен Telegram-бота (у прода и стейджинга разные боты)
       BOT_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.PROD_BOT_TOKEN || secrets.STAGING_BOT_TOKEN }}
-
-      DB_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.PROD_DB_PASSWORD || secrets.STAGING_DB_PASSWORD }}
-      DB_USER: ${{ github.ref == 'refs/heads/main' && secrets.PROD_DB_USER || secrets.STAGING_DB_USER }}
 
       SERVICE_ENV: ${{ github.ref == 'refs/heads/main' && secrets.PROD_SERVICE_ENV || secrets.STAGING_SERVICE_ENV }}
       SERVICE_PORT: ${{ github.ref == 'refs/heads/main' && secrets.PROD_SERVICE_PORT || secrets.STAGING_SERVICE_PORT }}
 
+      # URL соседнего сервиса (agent-node), с которым общается этот сервис
       NODE_URL: ${{ github.ref == 'refs/heads/main' && secrets.PROD_NODE_URL || secrets.STAGING_NODE_URL }}
 
     steps:
+      # Шаг 1: Скачать код репозитория на виртуальную машину GitHub.
+      # Без этого шага у runner'а не было бы файлов проекта.
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Шаг 2: Загрузить приватный SSH-ключ в ssh-agent на runner'е.
+      # ssh-agent — это фоновый процесс, который хранит ключ в памяти и предоставляет его
+      # SSH-командам. Благодаря этому не нужно указывать ключ явно при каждом ssh/rsync вызове.
       - name: Setup SSH agent
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ env.SSH_PRIVATE_KEY }}
 
+      # Шаг 3: Добавить удалённый сервер в список доверенных хостов.
+      # При первом SSH-подключении к новому серверу терминал спрашивает "вы доверяете этому серверу?".
+      # ssh-keyscan заранее получает публичный ключ сервера и сохраняет его в known_hosts,
+      # чтобы этот вопрос не блокировал автоматическое выполнение скрипта.
       - name: Add remote host to known_hosts
         run: |
           mkdir -p ~/.ssh
           ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
 
+      # Шаг 4: Создать директорию для приложения на сервере, если её ещё нет.
+      # `install -d` создаёт директорию с нужными правами и владельцем.
+      # sudo нужен, чтобы создать папку в /opt, куда обычный пользователь писать не может.
       - name: Create deployment directory on server
         run: |
           ssh "$SSH_USER@$SSH_HOST" "sudo install -d -o \$USER -g \$USER -m 755 /opt/agen-router"
 
+      # Шаг 5: Синхронизировать файлы проекта с сервером.
+      # rsync — утилита для эффективной передачи файлов: копирует только изменившиеся файлы.
+      # Флаг -az: a — сохранить права/даты файлов, z — сжать трафик.
+      # --exclude — исключить лишнее: git-история, CI-конфиги, .env и сертификаты
+      # не должны перезаписываться при каждом деплое (они управляются отдельно).
       - name: Sync project to server
         run: |
           rsync -az \
@@ -59,6 +104,12 @@ jobs:
             --exclude 'certs' \
             ./ "$SSH_USER@$SSH_HOST:/opt/agen-router"
 
+      # Шаг 6: Сформировать файл .env прямо на сервере.
+      # .env — это файл с переменными окружения, который читает приложение при старте.
+      # Мы не копируем его через rsync (исключён выше), а генерируем здесь из секретов,
+      # чтобы чувствительные данные никогда не хранились в репозитории.
+      # Пути к сертификатам указывают внутрь Docker-контейнера (/app/certs/...),
+      # куда они монтируются через docker-compose.yml.
       - name: Create .env file on server
         env:
           NODE_CLIENT_CERT_FILE: "/app/certs/client.crt"
@@ -82,6 +133,12 @@ jobs:
           NODE_CA_FILE=$NODE_CA_FILE
           EOF
 
+      # Шаг 7: Убедиться, что mTLS-сертификаты лежат на сервере.
+      # mTLS (mutual TLS) — это двусторонняя аутентификация: не только клиент проверяет сервер,
+      # но и сервер проверяет клиента по сертификату. Нужна для безопасного общения с agent-node.
+      # Сертификаты деплоятся на сервер ВРУЧНУЮ один раз (они не хранятся в репозитории).
+      # Этот шаг только проверяет, что они там есть, и падает с ошибкой, если нет —
+      # чтобы не запускать приложение в заведомо нерабочем состоянии.
       # NOTE: mTLS сертификаты должны быть развернуты заранее в /opt/agen-router/certs/
       - name: Verify mTLS certificates exist
         run: |
@@ -96,6 +153,19 @@ jobs:
             ls -lh /opt/agen-router/certs/
           '
 
+      # Шаг 8: Пересобрать и перезапустить контейнеры на сервере.
+      # Все команды выполняются на удалённом сервере через SSH.
+      # set -e — прервать выполнение при любой ошибке (не игнорировать сбои).
+      #
+      # docker login — авторизация в Docker Hub, чтобы качать базовые образы без ограничений
+      # (анонимные запросы имеют лимит ~100 pull'ов в 6 часов).
+      #
+      # DOCKER_BUILDKIT и COMPOSE_DOCKER_CLI_BUILD — включают новый движок сборки Docker,
+      # который работает быстрее и эффективнее кеширует слои образов.
+      #
+      # docker compose down — остановить и удалить текущие контейнеры.
+      # docker compose build — пересобрать образы из Dockerfile с новым кодом.
+      # docker compose up -d — запустить контейнеры в фоне (-d = detached).
       - name: Run app and restart containers
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}

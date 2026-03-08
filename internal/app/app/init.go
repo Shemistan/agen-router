@@ -54,10 +54,15 @@ func Run() error {
 		return fmt.Errorf("failed to create telegram bot client: %w", err)
 	}
 
+	nodeClient, err := a.getNodeClient(ctx)
+	if err != nil {
+		logger.Warning(ctx, "node client unavailable, Check Node will be disabled:", err)
+	}
+
 	telegramService := tg_client.New(
 		botClient,
 		a.getUserManager(ctx),
-		a.getNodeClient(ctx),
+		nodeClient,
 	)
 
 	updates := botClient.StartPolling(ctx)

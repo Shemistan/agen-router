@@ -7,7 +7,7 @@ import (
 	"github.com/Shemistan/agen-router/internal/client/node_client"
 )
 
-func (a *application) getNodeClient(ctx context.Context) *node_client.Client {
+func (a *application) getNodeClient(ctx context.Context) (*node_client.Client, error) {
 	if a.nodeClient == nil {
 		cfg := a.getConfig(ctx)
 
@@ -18,10 +18,10 @@ func (a *application) getNodeClient(ctx context.Context) *node_client.Client {
 			CAFile:   cfg.Node.CAFile,
 		})
 		if err != nil {
-			panic(fmt.Errorf("failed to initialize node client: %w", err))
+			return nil, fmt.Errorf("failed to initialize node client: %w", err)
 		}
 
 		a.nodeClient = client
 	}
-	return a.nodeClient
+	return a.nodeClient, nil
 }

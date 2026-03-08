@@ -78,6 +78,11 @@ func (s *Service) handleCheckMain(ctx context.Context, update models.BotUpdate) 
 
 // handleCheckNode calls the node service health endpoint and reports the result.
 func (s *Service) handleCheckNode(ctx context.Context, update models.BotUpdate) {
+	if s.nodeClient == nil {
+		s.sendText(ctx, update.ChatID, "❌ Node service is not configured")
+		return
+	}
+
 	var text string
 	if err := s.nodeClient.CheckHealth(ctx); err != nil {
 		text = fmt.Sprintf("❌ Node is unhealthy: %v", err)
